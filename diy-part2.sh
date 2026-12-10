@@ -42,13 +42,7 @@ for upd_sh in package/custom-apps/openwrt-honk/luci-app-honk/root/usr/share/luci
   fi
 done
 
-# 5. 修复 luci-app-honk 后台维护任务调用 nohup 导致导出备份失败 (OpenWrt busybox 环境无 nohup 命令)
-honk_rpcd="package/custom-apps/openwrt-honk/luci-app-honk/root/usr/libexec/rpcd/honk"
-if [ -f "$honk_rpcd" ]; then
-  sed -i 's/nohup \"\$JOB_RUNNER\"/\"\$JOB_RUNNER\"/g' "$honk_rpcd" 2>/dev/null || true
-fi
-
-# 6. 修复 upstream feeds 中 sms-tool-js 的 JSON 尾随逗号语法错误
+# 5. 修复 upstream feeds 中 sms-tool-js 的 JSON 尾随逗号语法错误
 sms_json="feeds/luci/applications/luci-app-sms-tool-js/root/usr/share/luci/menu.d/luci-app-sms-tool-js.json"
 if [ -f "$sms_json" ]; then
   python3 -c "
@@ -70,7 +64,8 @@ fi
 if [ -d "$GITHUB_WORKSPACE/files" ]; then
   echo "--> 正在合并 files/ 文件覆盖层..."
   mkdir -p files
-  cp -r "$GITHUB_WORKSPACE/files/"* files/ 2>/dev/null || true
+  cp -a "$GITHUB_WORKSPACE/files/"* files/ 2>/dev/null || true
+  chmod 0755 files/usr/libexec/package-manager-call files/etc/uci-defaults/* 2>/dev/null || true
 fi
 
 # 8. 动态从 feeds 提取原版 luci-mod-system.json，剔除 plugins 并写入 files/ 覆盖层
