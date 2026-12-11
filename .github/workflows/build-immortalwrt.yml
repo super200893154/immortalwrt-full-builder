@@ -75,7 +75,7 @@ jobs:
         fi
 
         echo "=================================================="
-        echo "--> 应用内核补丁"
+        echo "--> 应用本地补丁（内核追踪 + 分区 + 固件内置包）"
         echo "=================================================="
         # 1) 开启 ftrace 函数追踪器：honk(dae) 的函数级 eBPF 挂载（fentry/fexit）依赖它，
         #    缺此项时 available_tracers 只剩 nop。
@@ -95,15 +95,34 @@ jobs:
         grep -q '^CONFIG_TARGET_KERNEL_PARTSIZE=' full.config \
           || echo 'CONFIG_TARGET_KERNEL_PARTSIZE=64' >> full.config
 
+        # 2b) 固件内置 C++ 运行库：发布 feed 里根本没有 libstdcpp6（只在建镜像时从源码编入），
+        #     不编进去则 gdisk 等 C++ 程序永远报 "libstdcpp6 (no such package)"。
+        #     2026-12-10 起生效，见本机 3867U 归档的「固件内置项-20261210.md」。
+        sed -i 's/^# CONFIG_PACKAGE_libstdcpp is not set/CONFIG_PACKAGE_libstdcpp=y/' full.config
+        grep -q '^CONFIG_PACKAGE_libstdcpp=y' full.config \
+          || echo 'CONFIG_PACKAGE_libstdcpp=y' >> full.config
+
+        # 2c) 固件内置 SFTP 服务端：dropbear 只调用外部 sftp-server，不带本体；
+        #     不装则 DSH 的 ssh_upload/ssh_download 报 exit code 127。
+        sed -i 's/^# CONFIG_PACKAGE_openssh-sftp-server is not set/CONFIG_PACKAGE_openssh-sftp-server=y/' full.config
+        grep -q '^CONFIG_PACKAGE_openssh-sftp-server=y' full.config \
+          || echo 'CONFIG_PACKAGE_openssh-sftp-server=y' >> full.config
+
+        # 2d) TUN/TAP 驱动：上游 2026-12-10 起默认开启，这里显式兜底，保证任何时候都编进
+        #     /dev/net/tun（Tailscale / ZeroTier / OpenVPN / 容器 TUN 组网都要它）。
+        sed -i 's/^# CONFIG_PACKAGE_kmod-tun is not set/CONFIG_PACKAGE_kmod-tun=y/' full.config
+        grep -q '^CONFIG_PACKAGE_kmod-tun=y' full.config \
+          || echo 'CONFIG_PACKAGE_kmod-tun=y' >> full.config
+
         echo "--> 补丁结果："
-        grep -nE '^CONFIG_KERNEL_FUNCTION_TRACER=|^CONFIG_KERNEL_DYNAMIC_FTRACE=|^CONFIG_TARGET_KERNEL_PARTSIZE=' full.config
+        grep -nE '^CONFIG_KERNEL_FUNCTION_TRACER=|^CONFIG_KERNEL_DYNAMIC_FTRACE=|^CONFIG_TARGET_KERNEL_PARTSIZE=|^CONFIG_PACKAGE_libstdcpp=|^CONFIG_PACKAGE_openssh-sftp-server=|^CONFIG_PACKAGE_kmod-tun=' full.config
 
         # 3) 若上游带来了别的变化或补丁改动了文件，回写 fork 仓库，便于下次增量
         git add -A
         if git diff --cached --quiet; then
           echo "--> 配置无变化，跳过提交"
         else
-          git commit -m "chore: keep FUNCTION_TRACER enabled + kernel 64MB"
+          git commit -m "chore: keep local firmware patches (ftrace, 64MB kernel, libstdcpp, sftp, kmod-tun)"
           git push origin HEAD:main || echo "::warning::推送失败（可能无写权限），本次构建仍使用本地改动"
         fi
 
