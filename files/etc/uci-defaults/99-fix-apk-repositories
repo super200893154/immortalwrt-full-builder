@@ -12,7 +12,7 @@ done
 # 确保 customfeeds.list 与实际安装组件精准动态对应，按需保留 @honk 软件源
 if [ -f /etc/apk/repositories.d/customfeeds.list ]; then
     if apk info -e honk >/dev/null 2>&1 || apk info -e luci-app-honk >/dev/null 2>&1; then
-        grep -q "@honk" /etc/apk/repositories.d/customfeeds.list 2>/dev/null || echo "@honk https://down.dllkids.xyz/openwrt-feed/25.12/x86_64/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
+        grep -q "@honk" /etc/apk/repositories.d/customfeeds.list 2>/dev/null || echo "@honk https://super200893154.github.io/openwrt-honk/25.12/x86_64/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
     else
         sed -i '/@honk/d' /etc/apk/repositories.d/customfeeds.list 2>/dev/null || true
     fi

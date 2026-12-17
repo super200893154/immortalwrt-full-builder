@@ -1,0 +1,8 @@
+# 保证会被构建机当脚本/YAML 读取的文件永远是 LF（Windows 侧 autocrlf=true 会把它们改成 CRLF，
+# 曾导致 full.config/diy 脚本在 Actions 里出错）。其余文件保持原样，不做规范化。
+* -text
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+full.config text eol=lf
+files/** text eol=lf

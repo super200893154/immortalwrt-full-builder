@@ -15,10 +15,11 @@ on:
         default: true
         type: boolean
   # 定时构建已移除：改为在 Actions 页面手动 Run workflow。
-  # 每次手动触发都会先「同步上游 + 打补丁」，因此拿到的仍是上游最新代码。
+  # 每次手动触发都会先「同步上游 + 打补丁」，因此拿到的仍是上游最新的编译代码。
 
 permissions:
   contents: write
+  actions: write
 
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt.git
@@ -67,9 +68,16 @@ jobs:
           if git merge upstream/main --no-edit -m "chore: sync upstream ($UPSTREAM_SHA)"; then
             echo "--> 合并成功"
           else
-            echo "--> 合并冲突，改用上游 full.config（本步骤稍后重新打补丁）"
-            git checkout --theirs full.config 2>/dev/null || git checkout upstream/main -- full.config
-            git add -A
+            echo "--> 合并冲突：只允许 full.config 自动取上游版本（稍后重新打补丁）"
+            git checkout upstream/main -- full.config
+            git add full.config
+            LEFT=$(git diff --name-only --diff-filter=U)
+            if [ -n "$LEFT" ]; then
+              echo "::error::以下文件存在合并冲突，必须人工解决后重新触发构建："
+              echo "$LEFT"
+              git merge --abort 2>/dev/null || true
+              exit 1
+            fi
             git -c core.editor=true commit --no-edit -m "chore: sync upstream, resolve conflict by taking upstream full.config" || true
           fi
         fi
@@ -114,15 +122,27 @@ jobs:
         grep -q '^CONFIG_PACKAGE_kmod-tun=y' full.config \
           || echo 'CONFIG_PACKAGE_kmod-tun=y' >> full.config
 
+        # 2e) 固件内置 lighttpd + 4 个模块 + mbedtls：80 端口（pki.goog CRL 镜像 + 反代 LuCI）全靠它，
+        #     而 lighttpd 一直不在 ROM 里，每次刷机后都要手工 apk add（已重复多次）。
+        #     2026-12-17 起编入固件，刷完机 80 端口即可用，install 依赖自动带上 libmbedtls。
+        sed -i 's/^# CONFIG_PACKAGE_lighttpd is not set/CONFIG_PACKAGE_lighttpd=y/' full.config
+        grep -q '^CONFIG_PACKAGE_lighttpd=y' full.config \
+          || echo 'CONFIG_PACKAGE_lighttpd=y' >> full.config
+        for pkg in lighttpd-mod-cgi lighttpd-mod-proxy lighttpd-mod-rewrite lighttpd-mod-accesslog libmbedtls; do
+          sed -i "s/^# CONFIG_PACKAGE_${pkg} is not set/CONFIG_PACKAGE_${pkg}=y/" full.config
+          grep -q "^CONFIG_PACKAGE_${pkg}=y" full.config \
+            || echo "CONFIG_PACKAGE_${pkg}=y" >> full.config
+        done
+
         echo "--> 补丁结果："
-        grep -nE '^CONFIG_KERNEL_FUNCTION_TRACER=|^CONFIG_KERNEL_DYNAMIC_FTRACE=|^CONFIG_TARGET_KERNEL_PARTSIZE=|^CONFIG_PACKAGE_libstdcpp=|^CONFIG_PACKAGE_openssh-sftp-server=|^CONFIG_PACKAGE_kmod-tun=' full.config
+        grep -nE '^CONFIG_KERNEL_FUNCTION_TRACER=|^CONFIG_KERNEL_DYNAMIC_FTRACE=|^CONFIG_TARGET_KERNEL_PARTSIZE=|^CONFIG_PACKAGE_libstdcpp=|^CONFIG_PACKAGE_openssh-sftp-server=|^CONFIG_PACKAGE_kmod-tun=|^CONFIG_PACKAGE_lighttpd=|^CONFIG_PACKAGE_lighttpd-mod-|^CONFIG_PACKAGE_libmbedtls=' full.config
 
         # 3) 若上游带来了别的变化或补丁改动了文件，回写 fork 仓库，便于下次增量
         git add -A
         if git diff --cached --quiet; then
           echo "--> 配置无变化，跳过提交"
         else
-          git commit -m "chore: keep local firmware patches (ftrace, 64MB kernel, libstdcpp, sftp, kmod-tun)"
+          git commit -m "chore: keep local firmware patches (ftrace, 64MB kernel, libstdcpp, sftp, kmod-tun, lighttpd)"
           git push origin HEAD:main || echo "::warning::推送失败（可能无写权限），本次构建仍使用本地改动"
         fi
 
@@ -192,13 +212,13 @@ jobs:
         ./scripts/feeds update -a
 
         echo "--> 正在剔除 custom-apps 已替代的官方同名冲突包..."
-        rm -rf feeds/packages/net/{daed,daede,dae,honk,rtp2httpd,v2ray-geodata}
-        rm -rf feeds/luci/applications/{luci-app-daed,luci-app-daede,luci-app-dae,luci-app-honk,luci-app-rtp2httpd}
+        rm -rf feeds/packages/net/{daed,daede,dae,honk,v2ray-geodata}
+        rm -rf feeds/luci/applications/{luci-app-daed,luci-app-daede,luci-app-dae,luci-app-honk}
 
         echo "--> 正在安装 Feeds 软件包..."
         ./scripts/feeds install -a
-        rm -rf package/feeds/packages/{daed,daede,dae,honk,rtp2httpd,v2ray-geodata}
-        rm -rf package/feeds/luci/{luci-app-daed,luci-app-daede,luci-app-dae,luci-app-honk,luci-app-rtp2httpd}
+        rm -rf package/feeds/packages/{daed,daede,dae,honk,v2ray-geodata}
+        rm -rf package/feeds/luci/{luci-app-daed,luci-app-daede,luci-app-dae,luci-app-honk}
 
     - name: 加载并校验 full.config 编译配置 (Load & Validate full.config)
       run: |
@@ -347,4 +367,50 @@ jobs:
       with:
         name: ${{ env.RELEASE_TAG }}
         path: ${{ env.FIRMWARE_PATH }}/*
-        retention-days: 14
+        retention-days: 1
+
+
+    - name: 自动清理历史旧 Actions 记录与产物 (Clean Older Runs & Artifacts)
+      if: steps.organize.outputs.status == 'success'
+      continue-on-error: true
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const { owner, repo } = context.repo;
+          const currentRunId = context.runId;
+
+          const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+            owner,
+            repo,
+            per_page: 100
+          });
+          let deletedArtifacts = 0;
+          for (const a of artifacts) {
+            if (a.expired || (a.workflow_run && a.workflow_run.id === currentRunId)) continue;
+            try {
+              await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
+              deletedArtifacts++;
+              core.info(`Deleted old artifact: ${a.name} (id=${a.id})`);
+            } catch (err) {
+              core.warning(`Failed to delete artifact ${a.id}: ${err.message}`);
+            }
+          }
+
+          const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+            owner,
+            repo,
+            per_page: 100
+          });
+          let deletedRuns = 0;
+          for (const r of runs) {
+            if (r.id === currentRunId || r.status !== 'completed') continue;
+            try {
+              await github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: r.id });
+              deletedRuns++;
+              core.info(`Deleted old run: #${r.run_number} ${r.name} (id=${r.id})`);
+            } catch (err) {
+              core.warning(`Failed to delete run ${r.id}: ${err.message}`);
+            }
+          }
+
+          core.info(`Cleanup done: ${deletedArtifacts} old artifact(s) and ${deletedRuns} old run(s) deleted.`);
